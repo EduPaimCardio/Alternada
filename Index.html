@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<title>CardioRun</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:#0b1220;color:#fff;font-family:system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column;gap:8px;padding:8px;user-select:none}
+header{text-align:center;font-size:14px;opacity:.7}
+main{flex:1;display:grid;gap:8px;grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr auto;min-height:0}
+.card{background:#172033;border-radius:16px;display:flex;align-items:center;justify-content:center;flex-direction:column;border:4px solid transparent}
+#total{grid-column:1/3;flex-direction:row;gap:12px;padding:4px}
+#total .time{font-size:28px}
+.time{font-weight:800;font-variant-numeric:tabular-nums}
+#walk .time,#run .time{font-size:min(16vw,34vh)}
+#walk{color:#4ade80}#run{color:#fb923c}
+#walk.on{border-color:#4ade80;background:#14361f}
+#run.on{border-color:#fb923c;background:#3b2412}
+.adj{display:flex;gap:16px;align-items:center}
+button{border:0;border-radius:12px;background:#334155;color:#fff;font-size:24px;min-width:56px;padding:8px 14px;font-weight:700}
+button:disabled{opacity:.2}
+#go{grid-column:1/3;background:#16a34a;padding:12px}
+#go.stop{background:#dc2626}
+@media (orientation:portrait){
+ main{grid-template-columns:1fr;grid-template-rows:auto 1fr 1fr auto}
+ #total,#go{grid-column:1}
+ #walk .time,#run .time{font-size:min(28vw,14vh)}
+}
+#flash{position:fixed;inset:0;background:#fde047;pointer-events:none;opacity:0}
+#flash.blink{animation:b .5s steps(1) 8}
+@keyframes b{0%{opacity:.85}50%{opacity:0}}
+</style>
+</head>
+<body>
+<header>Versao 3.0</header>
+<main>
+ <section class="card" id="total">
+  <span>Total</span><button data-k="total" data-d="-60">−</button>
+  <span class="time"></span><button data-k="total" data-d="60">+</button>
+ </section>
+ <section class="card" id="walk">
+  <h2>🚶 Caminhada</h2><div class="time"></div>
+  <div class="adj"><button data-k="walk" data-d="-30">−30s</button><button data-k="walk" data-d="30">+30s</button></div>
+ </section>
+ <section class="card" id="run">
+  <h2>🏃 Corrida</h2><div class="time"></div>
+  <div class="adj"><button data-k="run" data-d="-30">−30s</button><button data-k="run" data-d="30">+30s</button></div>
+ </section>
+ <button id="go">INICIAR</button>
+</main>
+<div id="flash"></div>
+<script>
+const $=s=>document.querySelector(s);
+const cfg={total:1800,walk:300,run:30,...JSON.parse(localStorage.getItem('cardio')||'{}')};
+const BEEP=2500;
+let on=false,phase,phaseEnd,totalEnd,timer,audio,lock,firstStop=0,stopReset;
+
+const fmt=s=>String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
+const left=(end,max)=>Math.min(max,Math.max(0,Math.ceil((end-Date.now())/1000)));
+
+function draw(){
+  for(const k of ['total','walk','run']){
+    let v=cfg[k];
+    if(on&&k==='total') v=left(totalEnd,v);
+    if(on&&k===phase) v=left(phaseEnd,v);
+    $('#'+k+' .time').textContent=fmt(v);
+    $('#'+k).classList.toggle('on',on&&k===phase);
+  }
+}
+
+function alertar(){
+  for(let i=0;i<5;i++){
+    const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime+i*.5;
+    o.type='square';o.frequency.value=1000;g.gain.value=.5;
+    o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.3);
+  }
+  navigator.vibrate?.([300,200,300,200,300]);
+  const f=$('#flash');f.classList.remove('blink');void f.offsetWidth;f.classList.add('blink');
+}
+
+function tick(){
+  if(Date.now()>=totalEnd){alertar();return stop();}
+  if(Date.now()>=phaseEnd){
+    phase=phase==='walk'?'run':'walk';
+    phaseEnd=Date.now()+BEEP+cfg[phase]*1000;
+    alertar();
+  }
+  draw();
+}
+
+async function wake(){
+  try{lock=await navigator.wakeLock.request('screen');}catch(e){}
+}
+document.addEventListener('visibilitychange',()=>{
+  if(on&&document.visibilityState==='visible'){wake();audio.resume();tick();}
+});
+
+function start(){
+  audio=audio||new AudioContext();audio.resume();
+  on=true;phase='walk';
+  totalEnd=Date.now()+cfg.total*1000;
+  phaseEnd=Date.now()+cfg.walk*1000;
+  timer=setInterval(tick,200);
+  wake();setUI();
+}
+
+function stop(){
+  on=false;clearInterval(timer);clearTimeout(stopReset);firstStop=0;
+  lock?.release();setUI();
+}
+
+function setUI(){
+  document.querySelectorAll('[data-k]').forEach(b=>b.disabled=on);
+  $('#go').textContent=on?'PARAR':'INICIAR';
+  $('#go').classList.toggle('stop',on);
+  draw();
+}
+
+$('#go').onclick=()=>{
+  if(!on) return start();
+  if(firstStop&&Date.now()-firstStop<=5000) return stop();
+  firstStop=Date.now();
+  $('#go').textContent='APERTE NOVAMENTE PARA PARAR';
+  clearTimeout(stopReset);
+  stopReset=setTimeout(()=>{firstStop=0;setUI();},5000);
+};
+
+document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{
+  const k=b.dataset.k,min=k==='total'?60:30;
+  cfg[k]=Math.max(min,cfg[k]+Number(b.dataset.d));
+  localStorage.setItem('cardio',JSON.stringify(cfg));
+  draw();
+});
+
+setUI();
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
